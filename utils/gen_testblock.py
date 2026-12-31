@@ -35,8 +35,16 @@ for ipacket in np.arange(npackets):
     ant_number = 0
     for ichang in np.arange(nchangs):
 
-        real_part = np.zeros(n_packet,dtype='int8')
-        imag_part = np.zeros(n_packet,dtype='int8')
+        # 2026-12-31 Joy Ziteng https://github.com/dsa110/dsa110-xengine
+        # v1 spans -256..160 with the formula below, but these buffers are
+        # int8, and under numpy >= 2 assigning a Python integer outside
+        # -128..127 raises OverflowError instead of wrapping (numpy 1 wrapped
+        # silently, which is what the generated test block was calibrated
+        # against). Wrapping explicitly in uint8 keeps the previous bytes and
+        # says what is meant: the payload is truncated to its top four bits
+        # anyway, a few lines below.
+        real_part = np.zeros(n_packet,dtype='uint8')
+        imag_part = np.zeros(n_packet,dtype='uint8')
 
         for i in np.arange(3):
             for j in np.arange(384):
@@ -53,12 +61,10 @@ for ipacket in np.arange(npackets):
                     v2 = 0.
                     ii = i*1536+j*4+k
 
-                    real_part[ii] = v1
-                    imag_part[ii] = v2
+                    real_part[ii] = np.uint8(v1 % 256)
+                    imag_part[ii] = np.uint8(v2 % 256)
 
         # make 4-bit versions
-        real_part = np.cast['uint8'](real_part)
-        imag_part = np.cast['uint8'](imag_part)
         for i in range(n_packet):
             real_part[i]  = real_part[i] >> 4
             imag_part[i]  = (imag_part[i] >> 4) << 4
@@ -67,8 +73,23 @@ for ipacket in np.arange(npackets):
         packet = np.zeros(n_packet,dtype='uint8')
         for i in range(n_packet):
             packet[i] = real_part[i] | imag_part[i]
-                
-        out_str = packet.tobytes()
+
+        # 2026-12-31 Joy Ziteng https://github.com/dsa110/dsa110-xengine
+        # Every reader in this repository unpacks 4616 bytes and skips the
+        # first 8 (see UDP_DATA = 4608 / UDP_PAYLOAD = 4616 in src/dsaX_def.h
+        # and the '>4616B' + [8:] in utils/get_rms.py). Writing the bare
+        # 4608-byte payload made the generated block unusable by those readers
+        # ("unpack requires a buffer of 4616 bytes"), so the 8-byte header is
+        # written here as well: packet and spectrum ids packed the way
+        # decode_header() reads them back, the remaining header bytes zero.
+        header = np.zeros(8, dtype='uint8')
+        header[0] = np.uint8((ichang >> 19) & 0x1f)
+        header[1] = np.uint8((ichang >> 11) & 0xff)
+        header[2] = np.uint8((ichang >> 3) & 0xff)
+        header[3] = np.uint8((ichang >> 3) & 0xff)
+        header[4] = np.uint8(((ichang & 0x07) << 5) | ((ichang >> 8) & 0x1f))
+        header[5] = np.uint8(ichang & 0xff)
+        out_str = header.tobytes() + packet.tobytes()
 
         newFile = open(outfile, "ab")
         newFile.write(out_str)
